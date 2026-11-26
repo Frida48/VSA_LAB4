@@ -1,0 +1,520 @@
+using System;
+using System.Collections.Generic;
+
+namespace Lab4_HashTables
+{
+    // ========================================================================
+    // TAPŞIRIQ 1: Kitab (Book) strukturu
+    // ========================================================================
+    public class Book
+    {
+        public string ISBN { get; set; }
+        public string Title { get; set; }
+        public string Author { get; set; }
+        public bool IsAvailable { get; set; }
+
+        public Book(string isbn, string title, string author, bool isAvailable)
+        {
+            ISBN = isbn;
+            Title = title;
+            Author = author;
+            IsAvailable = isAvailable;
+        }
+    }
+
+    // ========================================================================
+    // KÖMƏKÇİ FUNKSİYALAR (Sadə ədəd və Polinom Heş)
+    // ========================================================================
+    public static class HashUtils
+    {
+        // n-dən BÖYÜK ilk sadə ədəd (Resize zamanı istifadə olunur)
+        public static int NextPrime(int n)
+        {
+            if (n < 2) return 2;
+            int prime = n + 1;
+            while (!IsPrime(prime)) prime++;
+            return prime;
+        }
+
+        // n sadədirsə n-in özü, deyilsə ondan böyük ilk sadə ədəd
+        // (TableSize = 10007 artıq sadə olduğu üçün cədvəl məhz 10007 ölçüsündə qurulur)
+        public static int PrimeAtLeast(int n) => IsPrime(n) ? n : NextPrime(n);
+
+        public static bool IsPrime(int n)
+        {
+            if (n <= 1) return false;
+            if (n <= 3) return true;
+            if (n % 2 == 0 || n % 3 == 0) return false;
+            for (int i = 5; (long)i * i <= n; i += 6)
+                if (n % i == 0 || n % (i + 2) == 0)
+                    return false;
+            return true;
+        }
+
+        // Horner qaydası ilə polinom heş kodu (a = 37)
+        public static long PolynomialHash(string key, int a = 37)
+        {
+            long hash = 0;
+            foreach (char c in key)
+                hash = (hash * a + c) % 1000000007; // overflow-un qarşısını alırıq
+            return hash;
+        }
+    }
+
+    // ========================================================================
+    // TAPŞIRIQ 1: Separate Chaining və MAD Sıxışdırma (Kitabxana Kataloqu)
+    // ========================================================================
+    public class SeparateChainingHash
+    {
+        private List<Book>[] table;
+        private int count;
+        private const long P = 1000000007;   // MAD üçün böyük sadə ədəd (p > N)
+        private const long A = 151, B = 137;  // MAD sabitləri
+        private readonly bool useMAD;         // true: MAD, false: k mod N
+        private readonly bool autoResize;     // Tapşırıq 3-də sabit ölçü üçün false edilir
+        private const int MinSize = 11;
+
+        public SeparateChainingHash(int initialSize, bool useMadCompression = true, bool autoResize = true)
+        {
+            table = CreateTable(HashUtils.PrimeAtLeast(initialSize));
+            count = 0;
+            useMAD = useMadCompression;
+            this.autoResize = autoResize;
+        }
+
+        private static List<Book>[] CreateTable(int size)
+        {
+            var t = new List<Book>[size];
+            for (int i = 0; i < size; i++) t[i] = new List<Book>();
+            return t;
+        }
+
+        // Sıxışdırma funksiyası: MAD -> [(a*k + b) mod p] mod N, Sadə -> k mod N
+        private int GetHash(string key, int tableSize)
+        {
+            long k = HashUtils.PolynomialHash(key);
+            if (useMAD)
+                return (int)(((A * (k % P) + B) % P) % tableSize);
+            return (int)(k % tableSize);
+        }
+
+        public bool Insert(Book book)
+        {
+            if (FindByISBN(book.ISBN) != null) return false; // dublikat ISBN qəbul edilmir
+
+            // λ >= 1.0 olarsa 2N-dən böyük ilk sadə ədədə genişləndir
+            if (autoResize && LoadFactor() >= 1.0)
+                Resize(HashUtils.NextPrime(table.Length * 2));
+
+            table[GetHash(book.ISBN, table.Length)].Add(book);
+            count++;
+            return true;
+        }
+
+        public bool Remove(string isbn)
+        {
+            var bucket = table[GetHash(isbn, table.Length)];
+            for (int i = 0; i < bucket.Count; i++)
+            {
+                if (bucket[i].ISBN == isbn)
+                {
+                    bucket.RemoveAt(i);
+                    count--;
+                    // Silinmədən sonra λ < 0.25 olarsa N/2-dən böyük ilk sadə ədədə kiçilt
+                    if (autoResize && LoadFactor() < 0.25 && table.Length > MinSize)
+                        Resize(Math.Max(MinSize, HashUtils.NextPrime(table.Length / 2)));
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public Book? FindByISBN(string isbn) => FindByISBN(isbn, out _);
+
+        // probes = zəncirdə müqayisə edilən element sayı
+        public Book? FindByISBN(string isbn, out int probes)
+        {
+            probes = 0;
+            foreach (var book in table[GetHash(isbn, table.Length)])
+            {
+                probes++;
+                if (book.ISBN == isbn) return book;
+            }
+            return null;
+        }
+
+        public double LoadFactor() => (double)count / table.Length;
+        public int Capacity => table.Length;
+        public int Count => count;
+
+        // Ən uzun zəncir
+        public int GetMaxChainLength()
+        {
+            int max = 0;
+            foreach (var bucket in table)
+                if (bucket.Count > max) max = bucket.Count;
+            return max;
+        }
+
+        // Kolliziya sayı = element sayı - dolu xana sayı
+        public int GetCollisionCount()
+        {
+            int used = 0;
+            foreach (var bucket in table)
+                if (bucket.Count > 0) used++;
+            return count - used;
+        }
+
+        private void Resize(int newSize)
+        {
+            var oldTable = table;
+            table = CreateTable(newSize);
+            // Köhnə elementlər yeni ölçüyə görə yenidən heşlənir (rehash)
+            foreach (var bucket in oldTable)
+                foreach (var book in bucket)
+                    table[GetHash(book.ISBN, newSize)].Add(book);
+        }
+    }
+
+    // ========================================================================
+    // TAPŞIRIQ 2: Open Addressing, Lazy Deletion və Probing (Firewall)
+    // ========================================================================
+    public enum CellStatus { EMPTY, ACTIVE, DELETED }
+    public enum ProbingMode { LINEAR, QUADRATIC }
+
+    public class OpenAddressingHash
+    {
+        private string?[] table;
+        private CellStatus[] status;
+        private int count;         // ACTIVE xana sayı
+        private int deletedCount;  // DELETED xana sayı
+        private readonly ProbingMode mode;
+        private readonly bool autoResize;
+        private const long P = 1000000007;
+        private const long A = 151, B = 137;
+
+        public OpenAddressingHash(int size, ProbingMode mode, bool autoResize = true)
+        {
+            int primeSize = HashUtils.PrimeAtLeast(size);
+            table = new string?[primeSize];
+            status = new CellStatus[primeSize];
+            Array.Fill(status, CellStatus.EMPTY);
+            this.mode = mode;
+            this.autoResize = autoResize;
+        }
+
+        private int GetHash(string key, int tableSize)
+        {
+            long k = HashUtils.PolynomialHash(key);
+            return (int)(((A * (k % P) + B) % P) % tableSize);
+        }
+
+        // i-ci yoxlama addımı: Linear -> H0 + i, Quadratic -> H0 + i^2
+        // (H0 + i^2 Weiss-in H_i = H_{i-1} + 2i - 1 düsturu ilə eynidir)
+        private int ProbeIndex(int home, int i)
+        {
+            if (mode == ProbingMode.LINEAR)
+                return (int)((home + (long)i) % table.Length);
+            return (int)((home + (long)i * i) % table.Length);
+        }
+
+        // Kvadratik yoxlamada i > N/2 olduqda mövqelər təkrarlanır
+        private int MaxProbes => mode == ProbingMode.LINEAR ? table.Length : table.Length / 2 + 1;
+
+        // Axtarış: elementi tapırsa indeksini qaytarır, tapmırsa -1.
+        // insertPos: yeni element üçün yer (ilk DELETED xana, yoxdursa ilk EMPTY xana)
+        // probes: yoxlanılan xana sayı (axtarışı bitirən EMPTY xana da daxil)
+        private int FindPos(string ip, out int insertPos, out int probes)
+        {
+            int home = GetHash(ip, table.Length);
+            int firstDeleted = -1;
+            insertPos = -1;
+            probes = 0;
+
+            for (int i = 0; i < MaxProbes; i++)
+            {
+                int idx = ProbeIndex(home, i);
+                probes++;
+
+                if (status[idx] == CellStatus.EMPTY)
+                {
+                    // Element yoxdur. DELETED xana görülübsə ora yazırıq (təkrar istifadə)
+                    insertPos = firstDeleted != -1 ? firstDeleted : idx;
+                    return -1;
+                }
+                if (status[idx] == CellStatus.ACTIVE && table[idx] == ip)
+                    return idx;                                   // tapıldı
+                if (status[idx] == CellStatus.DELETED && firstDeleted == -1)
+                    firstDeleted = idx;                           // DELETED xananı yadda saxla, axtarışı DAVAM ET
+            }
+            insertPos = firstDeleted; // EMPTY tapılmadı; DELETED varsa ora yazılır
+            return -1;
+        }
+
+        public bool Insert(string ip)
+        {
+            // λ > 0.5 olarsa 2N-dən böyük ilk sadə ədədə genişləndir
+            if (autoResize && LoadFactor() > 0.5)
+                Resize(HashUtils.NextPrime(table.Length * 2));
+            return PlaceNoResize(ip);
+        }
+
+        private bool PlaceNoResize(string ip)
+        {
+            int found = FindPos(ip, out int pos, out _);
+            if (found != -1) return false;   // dublikat
+            if (pos == -1) return false;     // yer tapılmadı (cədvəl doludur)
+
+            if (status[pos] == CellStatus.DELETED) deletedCount--;
+            table[pos] = ip;
+            status[pos] = CellStatus.ACTIVE;
+            count++;
+            return true;
+        }
+
+        public bool Remove(string ip)
+        {
+            int idx = FindPos(ip, out _, out _);
+            if (idx == -1) return false;
+            status[idx] = CellStatus.DELETED;  // Lazy Deletion: xana EMPTY edilmir
+            table[idx] = null;
+            count--;
+            deletedCount++;
+            return true;
+        }
+
+        public bool Contains(string ip, out int probesOut)
+        {
+            return FindPos(ip, out _, out probesOut) != -1;
+        }
+
+        // Elementin yerləşdiyi xana (Lazy Deletion testi üçün)
+        public int SlotOf(string ip) => FindPos(ip, out _, out _);
+
+        public double LoadFactor() => (double)count / table.Length;
+        public int Capacity => table.Length;
+        public int Count => count;
+        public int DeletedCount => deletedCount;
+
+        // Ən uzun klaster: ardıcıl dolu (EMPTY olmayan) xanalar, dairəvi
+        public int GetMaxClusterLength()
+        {
+            int n = table.Length;
+            int start = Array.IndexOf(status, CellStatus.EMPTY);
+            if (start == -1) return n; // bütün xanalar doludur
+
+            int max = 0, current = 0;
+            for (int k = 1; k <= n; k++)
+            {
+                int i = (start + k) % n;
+                if (status[i] != CellStatus.EMPTY)
+                {
+                    current++;
+                    if (current > max) max = current;
+                }
+                else current = 0;
+            }
+            return max;
+        }
+
+        private void Resize(int newSize)
+        {
+            var oldTable = table;
+            var oldStatus = status;
+            table = new string?[newSize];
+            status = new CellStatus[newSize];
+            Array.Fill(status, CellStatus.EMPTY);
+            count = 0;
+            deletedCount = 0;
+
+            // Yalnız ACTIVE elementlər köçürülür, DELETED xanalar təmizlənir
+            for (int i = 0; i < oldTable.Length; i++)
+                if (oldStatus[i] == CellStatus.ACTIVE)
+                    PlaceNoResize(oldTable[i]!);
+        }
+    }
+
+    // ========================================================================
+    // TAPŞIRIQ 3: Empirik Performans və Kolliziya Analizi
+    // ========================================================================
+    public class Program
+    {
+        const int TableSize = 10007;
+
+        public static void Main(string[] args)
+        {
+            Console.WriteLine("=== Laboratoriya 4: Hash Tables Testləri ===\n");
+
+            // 11000 unikal açar: ilk 9006-sı daxil etmək, son 1000-i uğursuz axtarış üçün
+            var data = GenerateTestData(11000);
+            var missKeys = data.GetRange(10000, 1000);
+
+            FunctionalTests();
+            ComparePolynomialConstants(data.GetRange(0, 5000));
+            CompareCompression(data.GetRange(0, 5000));
+            EmpiricalLoadFactorTest(data, missKeys);
+
+            Console.WriteLine("=== Testlər Uğurla Bitdi ===");
+        }
+
+        // Sabit seed (42) ilə unikal sətirlər. Unikallıq öz SeparateChainingHash sinfimizlə yoxlanılır.
+        static List<string> GenerateTestData(int count)
+        {
+            var list = new List<string>();
+            var seen = new SeparateChainingHash(count * 2);
+            var rand = new Random(42);
+            while (list.Count < count)
+            {
+                char[] s = new char[10];
+                for (int j = 0; j < 10; j++)
+                    s[j] = (char)rand.Next('a', 'z' + 1);
+                string key = new string(s);
+                if (seen.Insert(new Book(key, "", "", true)))
+                    list.Add(key);
+            }
+            return list;
+        }
+
+        // ---------------- 0. Funksional testlər (Tapşırıq 1 və 2) ----------------
+        static void FunctionalTests()
+        {
+            Console.WriteLine("--- 0. Funksional Testlər ---");
+
+            // Separate Chaining: əlavə, axtarış, silmə, böyümə və kiçilmə
+            var lib = new SeparateChainingHash(11);
+            for (int i = 0; i < 50; i++)
+                lib.Insert(new Book($"978-0-{i:D5}", $"Kitab {i}", "Müəllif", true));
+            Console.WriteLine($"SC: 50 kitab əlavə edildi -> ölçü = {lib.Capacity}, λ = {lib.LoadFactor():F2}");
+            Console.WriteLine($"SC: FindByISBN(978-0-00007) -> {lib.FindByISBN("978-0-00007")?.Title ?? "tapılmadı"}");
+            Console.WriteLine($"SC: Dublikat ISBN əlavəsi -> {(lib.Insert(new Book("978-0-00007", "X", "Y", true)) ? "qəbul edildi" : "rədd edildi")}");
+            for (int i = 0; i < 45; i++) lib.Remove($"978-0-{i:D5}");
+            Console.WriteLine($"SC: 45 kitab silindi    -> ölçü = {lib.Capacity}, λ = {lib.LoadFactor():F2}");
+            Console.WriteLine($"SC: FindByISBN(978-0-00003) -> {lib.FindByISBN("978-0-00003")?.Title ?? "tapılmadı"}");
+            Console.WriteLine($"SC: FindByISBN(978-0-00047) -> {lib.FindByISBN("978-0-00047")?.Title ?? "tapılmadı"}");
+
+            // Open Addressing: Lazy Deletion və DELETED xananın təkrar istifadəsi
+            foreach (var mode in new[] { ProbingMode.LINEAR, ProbingMode.QUADRATIC })
+            {
+                var fw = new OpenAddressingHash(101, mode, autoResize: false);
+                var ips = new List<string>();
+                for (int i = 0; i < 45; i++) { string ip = $"10.0.{i / 10}.{i}"; ips.Add(ip); fw.Insert(ip); }
+
+                for (int i = 0; i < 45; i += 2) fw.Remove(ips[i]);   // cüt indeksliləri sil
+                bool othersOk = true;
+                for (int i = 1; i < 45; i += 2) othersOk &= fw.Contains(ips[i], out _);
+                bool removedGone = true;
+                for (int i = 0; i < 45; i += 2) removedGone &= !fw.Contains(ips[i], out _);
+                int deletedBefore = fw.DeletedCount;
+
+                int slotBefore = fw.SlotOf(ips[1]);
+                fw.Remove(ips[1]);
+                fw.Insert(ips[1]);
+                int slotAfter = fw.SlotOf(ips[1]);
+
+                for (int i = 0; i < 45; i += 2) fw.Insert(ips[i]);   // silinənləri geri əlavə et
+                Console.WriteLine($"{mode,-9}: silinməyənlər tapılır = {othersOk}, silinənlər tapılmır = {removedGone}, " +
+                                  $"DELETED: {deletedBefore + 1} -> {fw.DeletedCount}, " +
+                                  $"10.0.0.1 xanası: {slotBefore} -> {slotAfter}");
+            }
+            Console.WriteLine();
+        }
+
+        // ---------------- 1. Polinom sabiti: a = 1 və a = 37 ----------------
+        static void ComparePolynomialConstants(List<string> data)
+        {
+            Console.WriteLine($"--- 1. Polinom Sabitlərinin Müqayisəsi (TableSize = {TableSize}, n = {data.Count}) ---");
+            Console.WriteLine($"a = 1  -> Kolliziya sayı: {CountCollisions(data, TableSize, 1)}");
+            Console.WriteLine($"a = 37 -> Kolliziya sayı: {CountCollisions(data, TableSize, 37)}\n");
+        }
+
+        static int CountCollisions(List<string> data, int tableSize, int a)
+        {
+            var used = new bool[tableSize];
+            int collisions = 0;
+            foreach (var key in data)
+            {
+                int index = (int)(HashUtils.PolynomialHash(key, a) % tableSize);
+                if (used[index]) collisions++;
+                else used[index] = true;
+            }
+            return collisions;
+        }
+
+        // ---------------- 2. Sıxışdırma: k mod N və MAD ----------------
+        static void CompareCompression(List<string> randomKeys)
+        {
+            Console.WriteLine($"--- 2. Sıxışdırma Funksiyalarının Müqayisəsi (Separate Chaining, TableSize = {TableSize}) ---");
+            var isbnKeys = new List<string>();
+            for (int i = 0; i < randomKeys.Count; i++) isbnKeys.Add($"978{i:D10}"); // ardıcıl ISBN-lər
+
+            foreach (var (name, keys) in new[] { ("Təsadüfi sətirlər", randomKeys), ("Ardıcıl ISBN-lər", isbnKeys) })
+            {
+                foreach (bool mad in new[] { false, true })
+                {
+                    var t = new SeparateChainingHash(TableSize, mad, autoResize: false);
+                    foreach (var k in keys) t.Insert(new Book(k, "", "", true));
+                    Console.WriteLine($"{name,-18} | {(mad ? "MAD    " : "k mod N")} -> Kolliziya: {t.GetCollisionCount(),5} | Max zəncir: {t.GetMaxChainLength()}");
+                }
+            }
+            Console.WriteLine();
+        }
+
+        // ---------------- 3. Yük faktoruna görə empirik ölçmələr ----------------
+        static void EmpiricalLoadFactorTest(List<string> allData, List<string> missKeys)
+        {
+            Console.WriteLine($"--- 3. Yük Faktorlarına Görə Müqayisə (TableSize = {TableSize}, avtomatik resize söndürülüb) ---");
+            Console.WriteLine("Uğurlu/Uğursuz = orta probe sayı, Max = ən uzun axtarış, Zəncir/Klaster = ən uzun zəncir və ya klaster\n");
+
+            double[] lambdas = { 0.25, 0.50, 0.75, 0.90 };
+            foreach (double lambda in lambdas)
+            {
+                int n = (int)Math.Round(lambda * TableSize);
+                var data = allData.GetRange(0, n);
+                Console.WriteLine($"λ = {lambda:F2} (n = {n})");
+
+                // --- Separate Chaining ---
+                var sc = new SeparateChainingHash(TableSize, true, autoResize: false);
+                foreach (var s in data) sc.Insert(new Book(s, "", "", true));
+                long hit = 0, miss = 0; int maxP = 0;
+                foreach (var s in data) { sc.FindByISBN(s, out int pr); hit += pr; if (pr > maxP) maxP = pr; }
+                foreach (var s in missKeys) { sc.FindByISBN(s, out int pr); miss += pr; }
+                Print("Separate Chaining", (double)hit / n, (double)miss / missKeys.Count, maxP,
+                      sc.GetMaxChainLength(), 0, 1 + lambda / 2, lambda);
+
+                // --- Linear və Quadratic Probing ---
+                foreach (var mode in new[] { ProbingMode.LINEAR, ProbingMode.QUADRATIC })
+                {
+                    var oa = new OpenAddressingHash(TableSize, mode, autoResize: false);
+                    int failed = 0;
+                    foreach (var s in data) if (!oa.Insert(s)) failed++;
+                    hit = 0; miss = 0; maxP = 0; int found = 0;
+                    foreach (var s in data)
+                        if (oa.Contains(s, out int pr)) { hit += pr; found++; if (pr > maxP) maxP = pr; }
+                    foreach (var s in missKeys) { oa.Contains(s, out int pr); miss += pr; }
+
+                    double thHit, thMiss;
+                    if (mode == ProbingMode.LINEAR)
+                    {
+                        thHit = 0.5 * (1 + 1 / (1 - lambda));
+                        thMiss = 0.5 * (1 + 1 / ((1 - lambda) * (1 - lambda)));
+                    }
+                    else
+                    {
+                        thHit = 1 - Math.Log(1 - lambda) - lambda / 2;
+                        thMiss = 1 / (1 - lambda) - lambda - Math.Log(1 - lambda);
+                    }
+                    Print(mode == ProbingMode.LINEAR ? "Linear Probing" : "Quadratic Probing",
+                          (double)hit / Math.Max(found, 1), (double)miss / missKeys.Count, maxP,
+                          oa.GetMaxClusterLength(), failed, thHit, thMiss);
+                }
+                Console.WriteLine();
+            }
+        }
+
+        static void Print(string name, double hit, double miss, int maxP, int maxRun, int failed, double thHit, double thMiss)
+        {
+            string fail = failed > 0 ? $" | Uğursuz əlavə: {failed}" : "";
+            Console.WriteLine($"  {name,-18} Uğurlu: {hit,5:F2} (nəzəri {thHit,5:F2}) | Uğursuz: {miss,6:F2} (nəzəri {thMiss,6:F2}) | Max: {maxP,4} | Zəncir/Klaster: {maxRun,4}{fail}");
+        }
+    }
+}
